@@ -1,8 +1,9 @@
-"""V6 稳定性基线和 V7 双路定位。每段视频使用一个独立的跟踪器。"""
+"""V6 稳定性基线和 V7 双路定位、V8 多热点跟踪。每段视频使用一个独立的跟踪器。"""
 
 from pathlib import Path
 import cv2 as cv
 import numpy as np
+from selection import Selection
 
 MODEL_DIR = Path(__file__).parent / "models"
 with np.load(MODEL_DIR / "weights6.npz") as data:
@@ -52,9 +53,10 @@ def measure(b, g, r, red, x, y):
 
 class Tracker:
     def __init__(self, version="v6"):
-        if version not in ("v6", "v7"):
+        if version not in ("v6", "v7", "v8"):
             raise ValueError(version)
         self.version = version
+        self.selector = Selection() if version == "v8" else None
         self.prev = None
         self.state = None
 
@@ -67,19 +69,28 @@ class Tracker:
         )
         _, peak, _, (x, y) = cv.minMaxLoc(m)
         if peak < 1500:
+            if self.selector:
+                self.state = None
+                self.selector = Selection()
             self.prev = None
             return None
-        if self.version == "v7":
+        if self.version in ("v7", "v8"):
             m = fusion(f, m)
             _, peak, _, (x, y) = cv.minMaxLoc(m)
-        if self.prev:
+        if self.selector:
+            x, y = self.selector.select(
+                cv.cvtColor(cv.merge((b, g, r)), cv.COLOR_BGR2GRAY), m, self.prev
+            )
+            if self.selector.event in ("confirmed", "lost_switch", "timeout"):
+                self.state = None
+        elif self.prev:
             u, v = self.prev
             left, top = max(0, u - 16), max(0, v - 16)
             _, near, _, (p, q) = cv.minMaxLoc(m[top : v + 17, left : u + 17])
             if near * 1.3 >= peak:
                 x, y = left + p, top + q
         self.prev = (x, y)
-        # 沿用冻结版的状态规则。切换目标或短时丢失后仍保留温度特征。
+        # V6/V7 沿用冻结版的状态规则。切换目标或短时丢失后仍保留温度特征。
         raw = measure(b, g, r, red, x, y)
         self.state = raw if self.state is None else 0.85 * self.state + 0.15 * raw
         state = self.state

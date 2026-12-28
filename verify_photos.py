@@ -1,4 +1,4 @@
-"""仅复核本批 M4TD 照片的 V7 信号分支，不写入冻结权重。"""
+"""复核本批 M4TD 照片的 V7 信号分支和 V8 初始定位，不写入冻结权重。"""
 
 import argparse
 import csv
@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 from PIL import Image
-from hotspot import dual, fusion
+from hotspot import Tracker, dual, fusion
 
 IDS = ("0009", "0011", "0012", "0013")
 
@@ -76,7 +76,11 @@ def main(folder):
             np.testing.assert_allclose(
                 values, [float(line[4]), float(line[6])], rtol=0, atol=0.006
             )
-        print(IDS[i], "OK")
+        v8 = Tracker("v8").update(frame)
+        if v8 is None or v8 != Tracker("v7").update(frame):
+            raise ValueError(IDS[i])
+        np.testing.assert_equal([round(a * 640 / 900) for a in v8[:2]], [x, y])
+        print(IDS[i], "V8 OK", x, y, *values)
 
 
 if __name__ == "__main__":
