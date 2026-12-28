@@ -1,13 +1,19 @@
-"""将伪彩色红外视频导出为单版或双屏 H.264 预览。"""
+"""将伪彩色红外视频导出为单版、双屏或三屏 H.264 预览。"""
 
 import argparse
 import subprocess
 from functools import lru_cache
 from pathlib import Path
+
 import cv2 as cv
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+from detector import Detector, PreviousDetector
+from display_filter import confirmed
 from hotspot import Tracker
+from temperature import Estimates, channels
+from tracker9 import Tracker9
 
 
 @lru_cache(128)
@@ -20,9 +26,133 @@ def label(text, width):
     return np.asarray(image)[:, :, ::-1]
 
 
-def annotate(frame, tracker):
+def draw_box(img, x, y, side=False):
+    scale = img.shape[1] / 900
+    u, v, d = round(x * scale), round(y * scale), round(28 * scale)
+    color = (245, 235, 40) if side else (5, 50, 255)
+    for width, col in [(7, (12, 15, 17)), (3, color)]:
+        cv.rectangle(
+            img,
+            (max(3, u - d), max(3, v - d)),
+            (min(img.shape[1] - 4, u + d), min(img.shape[0] - 4, v + d)),
+            col,
+            width,
+            cv.LINE_AA,
+        )
+
+
+def draw_values(image, readings):
+    scale = image.shape[1] / 900
+    h, w = image.shape[:2]
+    boxes = []
+    for x, y, _, _ in readings:
+        u, v, d = round(x * scale), round(y * scale), round(28 * scale) + 5
+        boxes.append((u - d, v - d, u + d, v + d))
+    for (_, _, value, side), (left, t, r, b) in zip(readings, boxes.copy()):
+        tag = label(f"≈ {value:.0f} °C", 106)
+        width = tag.shape[1]
+        mid = (left + r - width) // 2
+
+        def candidate(x, y):
+            x = max(4, min(w - width - 4, x))
+            y = max(4, min(h - 44, y))
+            overlap = sum(
+                max(0, min(x + width, c) - max(x, a))
+                * max(0, min(y + 40, e) - max(y, d))
+                for a, d, c, e in boxes
+            )
+            return overlap, x, y
+
+        _, x, y = min(
+            (
+                candidate(*pos)
+                for pos in [
+                    (mid, t - 40),
+                    (mid, b),
+                    (r, (t + b) // 2 - 20),
+                    (left - width, (t + b) // 2 - 20),
+                    (left, t - 40),
+                    (left, b),
+                    (r - width, t - 40),
+                    (r - width, b),
+                ]
+            ),
+            key=lambda q: q[0],
+        )
+        image[y : y + 40, x : x + width] = tag
+        image[y : y + 40, x : x + 5] = (245, 235, 40) if side else (5, 50, 255)
+        boxes.append((x - 2, y - 2, x + width + 2, y + 42))
+
+
+def render_points(image, hit, points, title, values):
+    if hit:
+        draw_box(image, *hit[:2])
+    for x, y, _ in points:
+        draw_box(image, x, y, True)
+    readings = [(*hit, False)] if hit else []
+    readings.extend(
+        (x, y, v, True) for (x, y, _), v in zip(points, values, strict=True)
+    )
+    draw_values(image, readings)
+    return np.vstack(
+        (
+            label(
+                title + "   红框主热点，青框辅助候选   |   温度为模型估算，非实测", 900
+            ),
+            image,
+        )
+    )
+
+
+def stream_comparison(cap, first, trackers):
+    estimates_left, estimates_right = Estimates(), Estimates()
+    history = []
+    pending = []
+    frame = first
+    while frame is not None or pending:
+        if frame is not None:
+            image = cv.resize(frame, (900, 720), interpolation=cv.INTER_AREA)
+            t = trackers[-1]
+            hit = t.update(frame)
+            planes = channels(frame)
+            left = None
+            if len(trackers) > 1:
+                original = trackers[0]
+                left = render_points(
+                    image.copy(),
+                    original.update(frame),
+                    original.extra,
+                    "优化前",
+                    estimates_left.update(planes, original.extra, {}),
+                )
+            pending.append((image, hit, t.extra, left, planes))
+            _, frame = cap.read()
+        if len(pending) >= 4 or frame is None:
+            groups = history + [item[2] for item in pending]
+            pic, point, pts, left, planes = pending.pop(0)
+            shown = confirmed(groups, len(history))
+            right = render_points(
+                pic, point, shown, "优化后", estimates_right.update(planes, shown, {})
+            )
+            yield np.hstack([left, right]) if left is not None else right
+            history = (history + [pts])[-3:]
+
+
+def annotate(frame, tracker, positions_only=False):
     image = cv.resize(frame, (900, 720), interpolation=cv.INTER_AREA)
     hit = tracker.update(frame)
+    if positions_only:
+        if hit:
+            draw_box(image, *hit[:2])
+        for x, y, _ in getattr(tracker, "extra", []):
+            draw_box(image, x, y, True)
+        text = (
+            "V8   红框为主热点"
+            if tracker.version == "v8"
+            else ("优化后" if tracker.version == "final" else "V9")
+            + "   红框为主热点，青框为小热点候选"
+        )
+        return np.vstack((label(text, 900), image))
     if hit is not None:
         x, y, value = hit
         for color, width in [((5, 9, 13), 9), ((10, 10, 238), 5)]:
@@ -61,8 +191,22 @@ def render(src, dst, mode):
         height, width = frame.shape[:2]
         if width * 4 != height * 5:
             raise ValueError("仅支持 5:4 红外视频")
-        versions = ["v6", "v7"] if mode == "compare" else [mode]
-        trackers = [Tracker(v) for v in versions]
+        versions = {
+            "before-after": ["previous", "final"],
+            "compare89": ["v8", "v9"],
+            "compare": ["v6", "v7"],
+            "compare3": ["v6", "v7", "v8"],
+        }.get(mode, [mode])
+        trackers = [
+            Detector()
+            if v == "final"
+            else PreviousDetector()
+            if v == "previous"
+            else Tracker9()
+            if v == "v9"
+            else Tracker(v)
+            for v in versions
+        ]
         dst.parent.mkdir(parents=True, exist_ok=True)
         cmd = [
             "ffmpeg",
@@ -93,8 +237,22 @@ def render(src, dst, mode):
         ]
         count = 0
         with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc:
+            if mode in ("final", "before-after"):
+                for image in stream_comparison(cap, frame, trackers):
+                    enc.stdin.write(image.tobytes())
+                    count += 1
+                ok = False
             while ok:
-                image = np.hstack([annotate(frame, t) for t in trackers])
+                image = np.hstack(
+                    [
+                        annotate(
+                            frame,
+                            t,
+                            mode in ("v9", "compare89", "final", "before-after"),
+                        )
+                        for t in trackers
+                    ]
+                )
                 enc.stdin.write(image.tobytes())
                 count += 1
                 ok, frame = cap.read()
@@ -111,6 +269,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--mode", choices=["v6", "v7", "compare"], default="v6")
+    parser.add_argument(
+        "--mode",
+        choices=[
+            "final",
+            "before-after",
+            "v6",
+            "v7",
+            "v8",
+            "v9",
+            "compare89",
+            "compare",
+            "compare3",
+        ],
+        default="v6",
+    )
     args = parser.parse_args()
     render(args.input, args.output, args.mode)
