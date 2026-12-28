@@ -1,0 +1,10 @@
+[project]
+name = "dji-thermal-hotspot"
+version = "0.1.0"
+description = "DJI 伪彩色红外视频热点定位与跨视频验证"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy==2.3.5",
+    "opencv-python-headless==4.13.0.92",
+    "pillow==12.3.0",
+]
