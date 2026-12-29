@@ -64,13 +64,14 @@ class Tracker9:
         self.follow(frame, main, still=still)
         return main
 
+    def tracking_image(self, frame):
+        return cv.resize(frame, (640, 512), interpolation=cv.INTER_AREA)
+
     def follow(self, frame, main, *, still=False):
         """跟踪辅助框。主框由冻结版提供，辅助响应不反馈到主框。"""
         score = self.score_map(frame)
         peak = float(score.max())
-        gray = cv.cvtColor(
-            cv.resize(frame, (640, 512), interpolation=cv.INTER_AREA), cv.COLOR_BGR2GRAY
-        )
+        gray = cv.cvtColor(self.tracking_image(frame), cv.COLOR_BGR2GRAY)
         tracks = []
 
         def suppress(x, y):

@@ -4,6 +4,8 @@ import argparse
 import math
 import subprocess
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 from detector import Detector, PreviousDetector
 from display_filter import confirmed
 from hotspot import Tracker
-from temperature import Estimates, channels
+from temperature import Estimates
 from tracker9 import Tracker9
 
 
@@ -114,8 +116,16 @@ def render_points(
     return np.vstack((label(text, 900), image))
 
 
+def preview_and_read(cap, frame):
+    image = cv.resize(frame, (900, 720), interpolation=cv.INTER_AREA)
+    try:
+        return image, cap.read()[1]
+    except cv.error as exc:
+        raise RenderError("DECODE_FAILED") from exc
+
+
 def stream_comparison(
-    cap, first, trackers, *, options=None, max_frames=None, stats=None
+    cap, first, trackers, *, options=None, max_frames=None, stats=None, pool=None
 ):
     read = 0
     estimates_left, estimates_right = Estimates(), Estimates()
@@ -127,10 +137,13 @@ def stream_comparison(
             read += 1
             if max_frames and read > max_frames:
                 raise RenderError("VIDEO_LIMIT_EXCEEDED")
-            image = cv.resize(frame, (900, 720), interpolation=cv.INTER_AREA)
+            preview = pool.submit(preview_and_read, cap, frame) if pool else None
             t = trackers[-1]
             hit = t.update(frame)
-            planes = channels(frame)
+            image, next_frame = (
+                preview.result() if preview else preview_and_read(cap, frame)
+            )
+            planes = t.primary.planes
             left = None
             if len(trackers) > 1:
                 original = trackers[0]
@@ -142,10 +155,7 @@ def stream_comparison(
                     estimates_left.update(planes, original.extra, {}),
                 )
             pending.append((image, hit, t.extra, left, planes))
-            try:
-                _, frame = cap.read()
-            except cv.error as exc:
-                raise RenderError("DECODE_FAILED") from exc
+            frame = next_frame
         if len(pending) >= 4 or frame is None:
             groups = history + [item[2] for item in pending]
             pic, point, pts, left, planes = pending.pop(0)
@@ -278,14 +288,18 @@ def render(src, dst, mode, *, options=None, metadata=None, max_frames=None, gpu=
         ]
         count = 0
         stats = {"fps": fps, "expected": expected, "read": 0}
+        backend = trackers[-1].gpu if gpu else None
         if gpu:
-            backend = trackers[-1].gpu
             stats["device"] = backend.device if backend else "CPU"
         try:
             encoder = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         except OSError as exc:
             raise RenderError("ENCODE_FAILED") from exc
-        with encoder as enc:
+        # 仅 GPU 模式重叠预览缩放和解码，每次最多预读一帧，退出前等待释放读取器。
+        with (
+            encoder as enc,
+            (ThreadPoolExecutor(max_workers=1) if backend else nullcontext()) as pool,
+        ):
             if mode in ("final", "before-after"):
                 for image in stream_comparison(
                     cap,
@@ -294,8 +308,9 @@ def render(src, dst, mode, *, options=None, metadata=None, max_frames=None, gpu=
                     options=options,
                     max_frames=max_frames,
                     stats=stats,
+                    pool=pool,
                 ):
-                    enc.stdin.write(image.tobytes())
+                    enc.stdin.write(image)
                     count += 1
                 ok = False
             while ok:

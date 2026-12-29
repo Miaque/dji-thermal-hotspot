@@ -101,6 +101,9 @@ class Detector(Tracker9):
             self.primary.fuse = self.gpu.fusion
             self.score_map = self.gpu.response
 
+    def tracking_image(self, frame):
+        return self.gpu.resized if self.gpu else super().tracking_image(frame)
+
     def follow(self, frame, main, *, still=False):
         from display_filter import isolated, isolated_peak, wide_peak
 

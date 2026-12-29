@@ -48,8 +48,8 @@ class GPU:
         self.uploaded = None
 
     def prepare(self, frame):
-        image = cv.resize(frame, (640, 512), interpolation=cv.INTER_AREA)
-        cl.enqueue_copy(self.queue, self.image, image)
+        self.resized = cv.resize(frame, (640, 512), interpolation=cv.INTER_AREA)
+        cl.enqueue_copy(self.queue, self.image, self.resized)
 
     def fusion(self, frame, m):
         self.prepare(frame)
@@ -59,20 +59,27 @@ class GPU:
         self.horizontal(q, (3 * N,), None, self.planes, self.tmp)
         self.vertical(q, (N,), None, self.tmp, self.weights, self.scores)
         cl.enqueue_copy(q, self.host_scores, self.scores)
+        # 主框在 CPU 上跟踪和估温时，GPU 并行计算辅助响应图。
+        self.start_response()
         a, b = cv.split(cv.resize(self.host_scores, (450, 360)))
         for plane in (a, b):
             np.maximum(plane, 0, out=plane)
             plane /= max(plane.max(), 1)
         return m.astype("f") / float(m.max()) + 0.25 * (a + b)
 
-    def response(self, frame):
-        # 主框未通过红色阈值时会跳过 fusion，辅助框仍需处理本帧。
-        if self.uploaded is not frame:
-            self.prepare(frame)
-        self.uploaded = None
+    def start_response(self):
         q = self.queue
         self.features(q, (N,), None, self.image, self.colors, self.texture)
         self.aux_rows(q, (13 * N,), None, self.colors, self.texture, self.rows)
         self.aux_cols(q, (N,), None, self.rows, self.maps)
-        cl.enqueue_copy(q, self.host_maps, self.maps)
+        self.ready = cl.enqueue_copy(q, self.host_maps, self.maps, is_blocking=False)
+        q.flush()
+
+    def response(self, frame):
+        # 主框未通过红色阈值时会跳过 fusion，辅助框仍需处理本帧。
+        if self.uploaded is not frame:
+            self.prepare(frame)
+            self.start_response()
+        self.uploaded = None
+        self.ready.wait()
         return self.host_maps[0]

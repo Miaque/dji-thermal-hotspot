@@ -1,5 +1,6 @@
 """V6 稳定性基线和 V7 双路定位、V8 多热点跟踪。每段视频使用一个独立的跟踪器。"""
 
+from functools import lru_cache
 from pathlib import Path
 import cv2 as cv
 import numpy as np
@@ -28,22 +29,33 @@ def fusion(f, m, weights=dual):
     return m.astype("f") / float(m.max()) + 0.5 * signal.mean(2)
 
 
+@lru_cache(maxsize=5)
+def ring(lo, hi):
+    # 半像素中心的方环，靠近图像边缘时只裁剪模板，保持采样顺序。
+    mask = np.ones((2 * hi, 2 * hi), dtype=bool)
+    mask[hi - lo : hi + lo, hi - lo : hi + lo] = False
+    return mask
+
+
 def measure(b, g, r, red, x, y):
     values = []
     absolute = []
     for lo, hi in ((0, 5), (5, 16), (16, 40), (40, 80), (80, 135)):
         left, t = max(0, x - hi), max(0, y - hi)
         right, bottom = min(x + hi, r.shape[1]), min(y + hi, r.shape[0])
-        yy, xx = np.ogrid[t:bottom, left:right]
-        mask = np.maximum(abs(xx + 0.5 - x), abs(yy + 0.5 - y)) > lo
+        mask = ring(lo, hi)[t - y + hi : bottom - y + hi, left - x + hi : right - x + hi]
         R, G, B, D = [
             ch[t:bottom, left:right][mask].astype(np.float32) for ch in (r, g, b, red)
         ]
         lum = 0.299 * R + 0.587 * G + 0.114 * B
+        d_mean, lum_mean = D.mean(), lum.mean()
+        d_std, lum_std = D.std(mean=d_mean), lum.std(mean=lum_mean)
         if hi <= 80:
-            absolute.extend([D.mean(), D.std(), lum.std(), R.std(), B.std()])
-        for channel in (D, lum, R - G, R - B):
-            values.extend([channel.mean(), channel.std()])
+            absolute.extend([d_mean, d_std, lum_std, R.std(), B.std()])
+        values.extend([d_mean, d_std, lum_mean, lum_std])
+        for channel in (R - G, R - B):
+            mean = channel.mean()
+            values.extend([mean, channel.std(mean=mean)])
     # 保留核心特征，外围各环取相对核心的差值。
     values = np.array(values, dtype=float).reshape(5, 8)
     values[1:] -= values[0]
@@ -66,6 +78,7 @@ class Tracker:
         """接收 5:4 BGR 帧，返回 900×720 坐标和估算标签。未检出时返回 None。"""
         b, g, r = cv.split(cv.resize(f, (450, 360), interpolation=cv.INTER_AREA))
         red = cv.subtract(r, cv.max(g, b))
+        self.planes = b, g, r, red
         m = cv.boxFilter(
             red, cv.CV_16U, (10, 10), normalize=False, borderType=cv.BORDER_CONSTANT
         )

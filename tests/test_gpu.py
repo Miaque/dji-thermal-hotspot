@@ -2,13 +2,15 @@ import os
 import runpy
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import cv2 as cv
 import numpy as np
 
 from detector import Detector
-from main import final_detector, render
+from main import RenderError, final_detector, render, stream_comparison
 
 
 class BackendTests(unittest.TestCase):
@@ -21,6 +23,17 @@ class BackendTests(unittest.TestCase):
     def test_unsupported_mode(self):
         with self.assertRaisesRegex(ValueError, "final"):
             render(None, None, "v6", gpu=True)
+
+    def test_preview_preserves_frame_order_and_decode_errors(self):
+        frames = [np.full((256, 320, 3), i, np.uint8) for i in range(6)]
+        cap = Mock()
+        cap.read.side_effect = [(True, f) for f in frames[1:]] + [(False, None)]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            images = stream_comparison(cap, frames[0], [Detector()], pool=pool)
+            self.assertEqual([int(img[-1, -1, 0]) for img in images], list(range(6)))
+            cap.read.side_effect = cv.error("decode")
+            with self.assertRaisesRegex(RenderError, "DECODE_FAILED"):
+                list(stream_comparison(cap, frames[0], [Detector()], pool=pool))
 
     def test_api_startup_flag(self):
         script = Path(__file__).resolve().parents[1] / "api.py"
