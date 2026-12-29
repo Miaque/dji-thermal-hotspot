@@ -30,15 +30,14 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        env = patch.dict(os.environ, HOTSPOT_TOKEN="test", HOTSPOT_DATA=str(self.root))
+        env = patch.dict(os.environ, HOTSPOT_DATA=str(self.root))
         env.start()
         self.addCleanup(env.stop)
         await self.enterAsyncContext(api.lifespan(api.app))
         self.client = await self.enterAsyncContext(
             httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=api.app),
-                base_url="https://localhost",
-                headers={"Authorization": "Bearer test"},
+                base_url="http://127.0.0.1:8080",
             )
         )
         self.url = api.BASE
@@ -47,7 +46,6 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         c = self.client
         for response, status in [
             (await c.get("/healthz"), 200),
-            (await c.get(self.url + "/x", headers={"Authorization": "bad"}), 401),
             (await c.get(self.url + "/x"), 404),
             (await c.get(self.url), 405),
             (await c.post(self.url, content=b"x"), 415),

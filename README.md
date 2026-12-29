@@ -8,35 +8,34 @@ Windows 本地项目，处理与本批 DJI M4TD 相同配色、5:4 画幅的伪�
 
 服务固定使用单屏 `final`。命令行默认仍为 V6。详见[接口文档](docs/rest-api.md)。
 
-在 Windows 项目根目录使用 Python 3.12 和 uv，确保 PATH 包含带 libx264 的 FFmpeg 和 ffprobe，并已安装微软雅黑粗体。设置 `HOTSPOT_TOKEN` 为独立的高强度 ASCII 令牌，`HOTSPOT_CERT` 和 `HOTSPOT_KEY` 分别指向受信任的 PEM 证书链与私钥。凭证由运行环境注入，不放入仓库。以下示例仅监听本机。
+在 Windows 项目根目录使用 Python 3.12 和 uv，确保 PATH 包含带 libx264 的 FFmpeg 和 ffprobe，并已安装微软雅黑粗体。默认使用 HTTP，仅监听本机 `127.0.0.1:8080`。业务接口无需认证，仅供受信服务访问，请勿直接暴露到公网。容器部署请参阅 [Docker 部署说明](docker/README.md)。
 
 ~~~powershell
 uv sync --frozen
-uv run --frozen uvicorn api:app --host 127.0.0.1 --port 8443 --workers 1 --no-access-log --ssl-certfile $env:HOTSPOT_CERT --ssl-keyfile $env:HOTSPOT_KEY
+uv run --frozen python api.py
 ~~~
 
 每个数据目录只能运行一个实例，避免并行消费或重启恢复干扰其他实例。默认使用 `artifacts/api`，也可把 `HOTSPOT_DATA` 设为独立可写目录。服务自动清理其中的任务文件。接收前至少需要 6 GiB 可用空间。仅在本机探活 `GET /healthz`。若前置网关，限制上传体积及超时时间，关闭请求缓冲，不转发探活路径。
 
-另开 PowerShell 7 终端，配置相同令牌，将站点地址设为证书覆盖的主机名。下面的示例保留两项默认显示。如需隐藏青框或温度，在表单中分别添加 `show_aux_boxes='false'` 或 `show_temperature='false'`。
+另开 PowerShell 7 终端。下面的示例保留两项默认显示。如需隐藏青框或温度，在表单中分别添加 `show_aux_boxes='false'` 或 `show_temperature='false'`。
 
 ~~~powershell
-$site = 'https://localhost:8443'
-$headers = @{ Authorization = "Bearer $env:HOTSPOT_TOKEN" }
+$site = 'http://127.0.0.1:8080'
 $form = @{ file = Get-Item -LiteralPath '.\input.mp4' }
-$job = Invoke-RestMethod -Method Post -Uri "$site/api/v1/jobs" -Headers $headers -Form $form -TimeoutSec 300
+$job = Invoke-RestMethod -Method Post -Uri "$site/api/v1/jobs" -Form $form -TimeoutSec 300
 $location = "$site/api/v1/jobs/$($job.id)"
 Write-Output $location
 $deadline = (Get-Date).AddMinutes(65)
 while ($job.status -in @('queued', 'running')) {
     if ((Get-Date) -ge $deadline) { throw "已停止等待，可稍后查询 $location" }
     Start-Sleep -Seconds 3
-    $job = Invoke-RestMethod -Uri $location -Headers $headers -TimeoutSec 15
+    $job = Invoke-RestMethod -Uri $location -TimeoutSec 15
 }
 if ($job.status -eq 'failed') { throw $job.error.message }
-Invoke-WebRequest -Uri "$site$($job.result_url)" -Headers $headers -OutFile ".\hotspots-$($job.id).mp4"
+Invoke-WebRequest -Uri "$site$($job.result_url)" -OutFile ".\hotspots-$($job.id).mp4"
 ~~~
 
-运行 `uv run --frozen python -m unittest discover -s tests` 可用临时目录和合成短片测试任务生命周期、上传校验、结果下载和画面开关。测试不需要生产令牌或原始数据。
+运行 `uv run --frozen python -m unittest discover -s tests` 可用临时目录和合成短片测试任务生命周期、上传校验、结果下载和画面开关。测试不需要原始数据。
 
 
 ## 当前推荐入口
@@ -93,10 +92,10 @@ uv run --frozen python main.py $src artifacts/0004-final-cpu.mp4 --mode final
 uv run --frozen --extra gpu python main.py $src artifacts/0004-final-gpu.mp4 --mode final --gpu
 ~~~
 
-API 继续支持原来的 Uvicorn 启动命令。需启用 GPU 时，先按上文设置 `HOTSPOT_TOKEN`、`HOTSPOT_CERT`、`HOTSPOT_KEY`，再用下列命令启动单进程服务。省略 `--gpu` 即使用 CPU。所有任务沿用服务启动时的选择，上传参数不变。
+需启用 GPU 时，用下列命令启动单进程服务。省略 `--gpu` 即使用 CPU。所有任务沿用服务启动时的选择，上传参数不变。
 
 ~~~powershell
-uv run --frozen --extra gpu python api.py --gpu --host 127.0.0.1 --port 8443
+uv run --frozen --extra gpu python api.py --gpu
 ~~~
 
 使用 OpenCL 枚举到的第一块 GPU 计算主框特征融合和辅助框响应图，跟踪、温度估算、绘制及 libx264 编码仍在 CPU 上执行。缺少可选依赖或 GPU 初始化失败时回退到 CPU，命令行输出警告，API 在任务完成日志中记录设备。处理中途发生设备错误时任务失败，不切换跟踪状态。

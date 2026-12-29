@@ -2,7 +2,6 @@
 
 import asyncio
 import errno
-import hmac
 import os
 import shutil
 import subprocess
@@ -102,10 +101,6 @@ class Upload(MultiPartParser):
 async def lifespan(app):
     from main import label
 
-    token = os.getenv("HOTSPOT_TOKEN", "")
-    if not token.strip() or not token.isascii():
-        raise RuntimeError("请设置 HOTSPOT_TOKEN")
-    app.state.auth = ("Bearer " + token).encode()
     label("红框主热点", 900)
     if (
         sys.version_info[:2] != (3, 12)
@@ -154,14 +149,6 @@ async def internal_error(request, exc):
     )
 
 
-def authorize(request):
-    if not hmac.compare_digest(
-        request.headers.get("authorization", "").encode(), app.state.auth
-    ):
-        fail(401, "UNAUTHORIZED", "访问凭证无效", {"WWW-Authenticate": "Bearer"})
-    return app.state.jobs
-
-
 @app.get("/healthz")
 async def health(request: Request):
     if not request.client or request.client.host not in ("127.0.0.1", "::1"):
@@ -173,7 +160,7 @@ async def health(request: Request):
 
 @app.post(BASE)
 async def submit(request: Request):
-    jobs = authorize(request)
+    jobs = app.state.jobs
     if (
         parse_options_header(request.headers.get("content-type", ""))[0]
         != b"multipart/form-data"
@@ -221,21 +208,21 @@ async def submit(request: Request):
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def lookup(request, id):
-    item = authorize(request).get(id)
+def lookup(id):
+    item = app.state.jobs.get(id)
     if not item:
         fail(404, "JOB_NOT_FOUND", "任务不存在或已过期")
     return item
 
 
 @app.get(BASE + "/{id}")
-async def status(request: Request, id: str):
-    return JSONResponse(lookup(request, id), headers={"Cache-Control": "no-store"})
+async def status(id: str):
+    return JSONResponse(lookup(id), headers={"Cache-Control": "no-store"})
 
 
 @app.get(BASE + "/{id}/result")
-async def result(request: Request, id: str):
-    item = lookup(request, id)
+async def result(id: str):
+    item = lookup(id)
     if item["status"] == "failed":
         fail(409, "JOB_FAILED", "任务已失败，请查询详情")
     if item["status"] != "succeeded":
@@ -270,17 +257,7 @@ if __name__ == "__main__":
         "--gpu", action="store_true", help="使用 OpenCL 加速 final 检测"
     )
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8443)
-    parser.add_argument(
-        "--ssl-certfile",
-        default=os.getenv("HOTSPOT_CERT"),
-        required=not os.getenv("HOTSPOT_CERT"),
-    )
-    parser.add_argument(
-        "--ssl-keyfile",
-        default=os.getenv("HOTSPOT_KEY"),
-        required=not os.getenv("HOTSPOT_KEY"),
-    )
+    parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     app.state.gpu = args.gpu
     uvicorn.run(
@@ -288,6 +265,4 @@ if __name__ == "__main__":
         host=args.host,
         port=args.port,
         access_log=False,
-        ssl_certfile=args.ssl_certfile,
-        ssl_keyfile=args.ssl_keyfile,
     )

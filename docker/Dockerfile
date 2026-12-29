@@ -28,5 +28,5 @@ RUN ffprobe -version > /dev/null \
     && ffmpeg -hide_banner -encoders | grep -q ' libx264 ' \
     && python -c "import api, main, gpu, video_worker; main.label('红框主热点', 900)"
 
-EXPOSE 8443
-ENTRYPOINT ["python", "api.py", "--host", "0.0.0.0", "--port", "8443"]
+EXPOSE 8080
+ENTRYPOINT ["python", "api.py", "--host", "0.0.0.0", "--port", "8080"]

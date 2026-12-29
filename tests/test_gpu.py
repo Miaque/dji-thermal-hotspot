@@ -39,12 +39,15 @@ class BackendTests(unittest.TestCase):
         script = Path(__file__).resolve().parents[1] / "api.py"
         for flags in ([], ["--gpu"]):
             with (
-                patch.dict(os.environ, HOTSPOT_CERT="cert.pem", HOTSPOT_KEY="key.pem"),
+                patch.dict(os.environ, clear=True),
                 patch.object(sys, "argv", [str(script), *flags]),
                 patch("uvicorn.run") as serve,
             ):
                 runpy.run_path(str(script), run_name="__main__")
                 self.assertEqual(serve.call_args.args[0].state.gpu, bool(flags))
+                self.assertEqual(serve.call_args.kwargs["port"], 8080)
+                self.assertNotIn("ssl_certfile", serve.call_args.kwargs)
+                self.assertNotIn("ssl_keyfile", serve.call_args.kwargs)
 
     @unittest.skipUnless(os.getenv("TEST_GPU") == "1", "需要 OpenCL GPU")
     def test_gpu_tracking_and_empty_frames(self):
