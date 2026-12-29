@@ -1,4 +1,4 @@
-"""Windows 单机视频 API。仅启动一个 Uvicorn worker。"""
+"""单机视频 API。仅启动一个 Uvicorn worker。"""
 
 import asyncio
 import errno

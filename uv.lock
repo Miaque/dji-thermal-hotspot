@@ -61,7 +61,7 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pillow" },
     { name = "python-multipart" },
-    { name = "pywin32" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
 ]
 
@@ -83,7 +83,7 @@ requires-dist = [
     { name = "pillow", specifier = "==12.3.0" },
     { name = "pyopencl", marker = "extra == 'gpu'", specifier = "==2026.1.5" },
     { name = "python-multipart", specifier = ">=0.0.37" },
-    { name = "pywin32", specifier = ">=312" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
     { name = "uvicorn", specifier = ">=0.58.0" },
 ]
 provides-extras = ["gpu"]

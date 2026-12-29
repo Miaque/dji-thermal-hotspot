@@ -3,17 +3,25 @@
 import asyncio
 import json
 import logging
+import os
 import shutil
+import signal
 import sqlite3
 import sys
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-import win32api
-import win32con
-import win32job
+WINDOWS = sys.platform == "win32"
+WORKER_ERRORS = (OSError, ValueError)
+if WINDOWS:
+    import win32api
+    import win32con
+    import win32job
+
+    WORKER_ERRORS += (win32api.error,)
 
 RESERVE = 5 * 1024**3
 TIMEOUT = 3600
@@ -34,9 +42,7 @@ def available(folder, extra=0):
     return shutil.disk_usage(folder).free >= RESERVE + extra
 
 
-async def run_worker(folder, params=None):
-    probe = params is None
-    deadline = time.monotonic() + (10 if probe else TIMEOUT)
+def windows_job():
     job = win32job.CreateJobObject(None, "")
     info_class = win32job.JobObjectExtendedLimitInformation
     info = win32job.QueryInformationJobObject(job, info_class)
@@ -44,6 +50,13 @@ async def run_worker(folder, params=None):
         win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     )
     win32job.SetInformationJobObject(job, info_class, info)
+    return job
+
+
+async def run_worker(folder, params=None):
+    probe = params is None
+    deadline = time.monotonic() + (10 if probe else TIMEOUT)
+    job = windows_job() if WINDOWS else None
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         str(Path(__file__).with_name("video_worker.py")),
@@ -51,15 +64,17 @@ async def run_worker(folder, params=None):
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=not WINDOWS,
     )
     try:
-        handle = win32api.OpenProcess(
-            win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, proc.pid
-        )
-        try:
-            win32job.AssignProcessToJobObject(job, handle)
-        finally:
-            handle.Close()
+        if WINDOWS:
+            handle = win32api.OpenProcess(
+                win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, proc.pid
+            )
+            try:
+                win32job.AssignProcessToJobObject(job, handle)
+            finally:
+                handle.Close()
         proc.stdin.write(json.dumps(params).encode() + b"\n")
         proc.stdin.close()
         while proc.returncode is None:
@@ -73,7 +88,12 @@ async def run_worker(folder, params=None):
         return json.loads(await proc.stdout.read())
     finally:
         proc.stdin.close()
-        job.Close()
+        if WINDOWS:
+            job.Close()
+        else:
+            # 同时清理视频进程及其 FFmpeg 子进程，包括超时和取消。
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
         if proc.returncode is None:
             await proc.wait()
 
@@ -222,7 +242,7 @@ class Jobs:
             except asyncio.CancelledError:
                 self.finish(key, "INTERRUPTED")
                 raise
-            except (OSError, ValueError, win32api.error):
+            except WORKER_ERRORS:
                 code = "PROCESSING_FAILED"
             self.finish(key, code)
             if self.gpu and result.get("device") == "CPU":

@@ -3,6 +3,7 @@
 import argparse
 import math
 import subprocess
+import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -23,7 +24,12 @@ from tracker9 import Tracker9
 @lru_cache(128)
 def label(text, width):
     image = Image.new("RGB", (width, 40), "#101c29")
-    font = ImageFont.truetype("C:/Windows/Fonts/msyhbd.ttc", 20)
+    if sys.platform == "win32":
+        font = ImageFont.truetype("C:/Windows/Fonts/msyhbd.ttc", 20)
+    else:
+        font = ImageFont.truetype(
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 20, index=2
+        )
     ImageDraw.Draw(image).text(
         (width // 2, 19), text, fill="white", font=font, anchor="mm"
     )

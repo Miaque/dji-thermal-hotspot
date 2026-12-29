@@ -106,7 +106,7 @@ def process(folder, metadata, options, gpu=False):
 
 
 if __name__ == "__main__":
-    # 父进程将本进程纳入 Windows Job 后才允许创建子进程。
+    # 等待父进程完成进程组或 Windows Job 设置后再创建子进程。
     args = json.loads(sys.stdin.readline())
     folder = Path(sys.argv[1])
     if args:

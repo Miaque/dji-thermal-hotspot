@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!uv.lock
+!*.py
+!hotspot.cl
+!models/
+!models/*.npy
+!models/*.npz
+!models/*.xml.gz

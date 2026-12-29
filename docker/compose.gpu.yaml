@@ -1,0 +1,12 @@
+services:
+  hotspot:
+    command: ["--gpu"]
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import cv2 as cv
@@ -157,6 +157,21 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                 self.root, {"metadata": {"fps": 30, "frames": 3}, "options": {}}
             )
         self.assertEqual(result["code"], "PROCESSING_TIMEOUT")
+
+    async def test_linux_timeout_kills_worker_group(self):
+        proc = Mock(pid=1234, returncode=None, wait=AsyncMock())
+        with (
+            patch.object(jobs, "WINDOWS", False),
+            patch.object(jobs, "TIMEOUT", 0),
+            patch.object(jobs.asyncio, "create_subprocess_exec", return_value=proc) as spawn,
+            patch.object(jobs.os, "killpg", create=True) as killpg,
+            patch.object(jobs.signal, "SIGKILL", 9, create=True),
+        ):
+            result = await jobs.run_worker(self.root, {})
+        self.assertEqual(result["code"], "PROCESSING_TIMEOUT")
+        self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+        killpg.assert_called_once_with(proc.pid, 9)
+        proc.wait.assert_awaited_once()
 
     async def test_upload_disconnect(self):
         async def chunks():
