@@ -4,7 +4,16 @@ version = "0.1.0"
 description = "DJI 伪彩色红外视频热点定位与跨视频验证"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastapi>=0.170.1",
     "numpy==2.3.5",
     "opencv-python-headless==4.13.0.92",
     "pillow==12.3.0",
+    "python-multipart>=0.0.37",
+    "pywin32>=312",
+    "uvicorn>=0.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
 ]

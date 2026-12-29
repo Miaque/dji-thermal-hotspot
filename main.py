@@ -1,6 +1,7 @@
 """将伪彩色红外视频导出为单版、双屏或三屏 H.264 预览。"""
 
 import argparse
+import math
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -84,7 +85,15 @@ def draw_values(image, readings):
         boxes.append((x - 2, y - 2, x + width + 2, y + 42))
 
 
-def render_points(image, hit, points, title, values):
+class RenderError(RuntimeError):
+    pass
+
+
+def render_points(
+    image, hit, points, title, values, *, show_aux_boxes=True, show_temperature=True
+):
+    if not show_aux_boxes:
+        points, values = [], []
     if hit:
         draw_box(image, *hit[:2])
     for x, y, _ in points:
@@ -93,24 +102,30 @@ def render_points(image, hit, points, title, values):
     readings.extend(
         (x, y, v, True) for (x, y, _), v in zip(points, values, strict=True)
     )
-    draw_values(image, readings)
-    return np.vstack(
-        (
-            label(
-                title + "   红框主热点，青框辅助候选   |   温度为模型估算，非实测", 900
-            ),
-            image,
-        )
-    )
+    if show_temperature:
+        draw_values(image, readings)
+    if title:
+        text = title + "   红框主热点，青框辅助候选   |   温度为模型估算，非实测"
+    else:
+        text = "红框主热点" + ("，青框辅助候选" if show_aux_boxes else "")
+        if show_temperature:
+            text += "　｜　温度为模型估算，非实测"
+    return np.vstack((label(text, 900), image))
 
 
-def stream_comparison(cap, first, trackers):
+def stream_comparison(
+    cap, first, trackers, *, options=None, max_frames=None, stats=None
+):
+    read = 0
     estimates_left, estimates_right = Estimates(), Estimates()
     history = []
     pending = []
     frame = first
     while frame is not None or pending:
         if frame is not None:
+            read += 1
+            if max_frames and read > max_frames:
+                raise RenderError("VIDEO_LIMIT_EXCEEDED")
             image = cv.resize(frame, (900, 720), interpolation=cv.INTER_AREA)
             t = trackers[-1]
             hit = t.update(frame)
@@ -126,16 +141,26 @@ def stream_comparison(cap, first, trackers):
                     estimates_left.update(planes, original.extra, {}),
                 )
             pending.append((image, hit, t.extra, left, planes))
-            _, frame = cap.read()
+            try:
+                _, frame = cap.read()
+            except cv.error as exc:
+                raise RenderError("DECODE_FAILED") from exc
         if len(pending) >= 4 or frame is None:
             groups = history + [item[2] for item in pending]
             pic, point, pts, left, planes = pending.pop(0)
             shown = confirmed(groups, len(history))
             right = render_points(
-                pic, point, shown, "优化后", estimates_right.update(planes, shown, {})
+                pic,
+                point,
+                shown,
+                "优化后" if options is None else "",
+                estimates_right.update(planes, shown, {}),
+                **(options or {}),
             )
             yield np.hstack([left, right]) if left is not None else right
             history = (history + [pts])[-3:]
+    if stats is not None:
+        stats["read"] = read
 
 
 def annotate(frame, tracker, positions_only=False):
@@ -176,17 +201,21 @@ def annotate(frame, tracker, positions_only=False):
     return np.vstack((header, image))
 
 
-def render(src, dst, mode):
+def render(src, dst, mode, *, options=None, metadata=None, max_frames=None):
     if dst.exists():
         raise FileExistsError(dst)
     if dst.suffix.lower() != ".mp4":
         raise ValueError("输出文件须为 MP4")
     cap = cv.VideoCapture(str(src))
     try:
-        fps = cap.get(cv.CAP_PROP_FPS)
-        expected = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+        fps = metadata["fps"] if metadata else cap.get(cv.CAP_PROP_FPS)
+        expected = (
+            metadata["frames"] if metadata else int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+        )
         ok, frame = cap.read()
-        if not ok or fps <= 0:
+        if not ok and metadata:
+            raise RenderError("DECODE_FAILED")
+        if not ok or not math.isfinite(fps) or fps <= 0:
             raise ValueError(f"无法读取 {src}")
         height, width = frame.shape[:2]
         if width * 4 != height * 5:
@@ -236,13 +265,26 @@ def render(src, dst, mode):
             str(dst),
         ]
         count = 0
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc:
+        stats = {"fps": fps, "expected": expected, "read": 0}
+        try:
+            encoder = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        except OSError as exc:
+            raise RenderError("ENCODE_FAILED") from exc
+        with encoder as enc:
             if mode in ("final", "before-after"):
-                for image in stream_comparison(cap, frame, trackers):
+                for image in stream_comparison(
+                    cap,
+                    frame,
+                    trackers,
+                    options=options,
+                    max_frames=max_frames,
+                    stats=stats,
+                ):
                     enc.stdin.write(image.tobytes())
                     count += 1
                 ok = False
             while ok:
+                stats["read"] += 1
                 image = np.hstack(
                     [
                         annotate(
@@ -256,11 +298,15 @@ def render(src, dst, mode):
                 enc.stdin.write(image.tobytes())
                 count += 1
                 ok, frame = cap.read()
-        if enc.returncode or (expected > 0 and count != expected):
-            raise RuntimeError(
-                f"导出异常，已处理 {count}/{expected} 帧，请检查输出文件"
-            )
-        print(f"{dst}  {count} 帧")
+        if enc.returncode:
+            raise RenderError("ENCODE_FAILED")
+        if stats["read"] != count or (expected > 0 and count != expected):
+            raise RenderError("FRAME_COUNT_MISMATCH")
+        if metadata is None:
+            print(f"{dst}  {count} 帧")
+        return {**stats, "written": count}
+    except BrokenPipeError as exc:
+        raise RenderError("ENCODE_FAILED") from exc
     finally:
         cap.release()
 
