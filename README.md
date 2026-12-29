@@ -84,6 +84,30 @@ uv run --frozen python main.py $src artifacts/0004-three.mp4 --mode compare3
 
 导出 H.264 无声预览，单侧画面 900×720，上方另加 40 像素说明栏。输出路径已存在时拒绝覆盖。输入中的 DJI 数据轨和字幕不写入预览，保留原片以便分析。
 
+## final 模式的 GPU 加速
+
+默认使用 CPU。命令行保留原有 V6 默认值，GPU 加速仅适用于单屏 `--mode final`。使用上面的 `$src` 和 `$dir`，安装支持 OpenCL 的显卡驱动后运行以下命令。CPU 模式无需安装 GPU 依赖。
+
+~~~powershell
+uv run --frozen python main.py $src artifacts/0004-final-cpu.mp4 --mode final
+uv run --frozen --extra gpu python main.py $src artifacts/0004-final-gpu.mp4 --mode final --gpu
+~~~
+
+API 继续支持原来的 Uvicorn 启动命令。需启用 GPU 时，先按上文设置 `HOTSPOT_TOKEN`、`HOTSPOT_CERT`、`HOTSPOT_KEY`，再用下列命令启动单进程服务。省略 `--gpu` 即使用 CPU。所有任务沿用服务启动时的选择，上传参数不变。
+
+~~~powershell
+uv run --frozen --extra gpu python api.py --gpu --host 127.0.0.1 --port 8443
+~~~
+
+使用 OpenCL 枚举到的第一块 GPU 计算主框特征融合和辅助框响应图，跟踪、温度估算、绘制及 libx264 编码仍在 CPU 上执行。缺少可选依赖或 GPU 初始化失败时回退到 CPU，命令行输出警告，API 在任务完成日志中记录设备。处理中途发生设备错误时任务失败，不切换跟踪状态。
+
+按顺序执行以下两条命令，先生成 CPU 基线，再比较 0002 至 0006 和 0008 的 GPU 结果。每段都从头解码并输出临时 MP4，保留每帧记录和耗时。检测计时覆盖 `Detector.update`，完整处理计时覆盖 `render`。逐帧比较主框位置和温度、跟踪事件、辅助候选及编号、最终显示的辅助框及温度。帧数或结果不同、GPU 回退均以非零状态退出。
+
+~~~powershell
+uv run --frozen python benchmark_gpu.py $dir artifacts/gpu-check
+uv run --frozen --extra gpu python benchmark_gpu.py $dir artifacts/gpu-check --gpu
+~~~
+
 ## 模型和边界
 
 - hotspot.py 中的 Tracker 每段视频独立初始化。update 接收 OpenCV BGR 帧，返回 900×720 画面中的中心 X、Y 和连续估算值。无热点返回 None。

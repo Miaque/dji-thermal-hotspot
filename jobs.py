@@ -85,8 +85,9 @@ def stamp(t):
 
 
 class Jobs:
-    def __init__(self, root):
+    def __init__(self, root, *, gpu=False):
         self.root = root
+        self.gpu = gpu
         root.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(root / "jobs.sqlite")
         self.db.row_factory = sqlite3.Row
@@ -214,6 +215,7 @@ class Jobs:
                     {
                         "metadata": json.loads(row["metadata"]),
                         "options": json.loads(row["options"]),
+                        "gpu": self.gpu,
                     },
                 )
                 code = result.get("code")
@@ -223,10 +225,15 @@ class Jobs:
             except (OSError, ValueError, win32api.error):
                 code = "PROCESSING_FAILED"
             self.finish(key, code)
+            if self.gpu and result.get("device") == "CPU":
+                logging.getLogger("uvicorn.error").warning(
+                    "%s GPU 初始化失败，已回退 CPU", key
+                )
             logging.getLogger("uvicorn.error").info(
-                "%s %.1fs frames=%s error=%s",
+                "%s %.1fs frames=%s device=%s error=%s",
                 key,
                 time.monotonic() - start,
                 result.get("written"),
+                result.get("device", "unknown" if self.gpu else "CPU"),
                 code,
             )

@@ -76,7 +76,7 @@ def inspect_video(path, output=False):
     return {"fps": fps, "frames": frames}
 
 
-def process(folder, metadata, options):
+def process(folder, metadata, options, gpu=False):
     from main import RenderError, render
 
     cv.setNumThreads(3)
@@ -89,6 +89,7 @@ def process(folder, metadata, options):
             options=options,
             metadata=metadata,
             max_frames=MAX_FRAMES,
+            gpu=gpu,
         )
     except RenderError as exc:
         return {"code": str(exc)}

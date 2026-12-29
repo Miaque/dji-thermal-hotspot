@@ -13,12 +13,9 @@ def isolated(frame, main):
     red = np.maximum(0, r - cv.max(g, b))
     # 优先补足主框以外显著占优的大面积响应。
     wide = cv.blur(red, (19, 19))
-    if main:
-        x, y = [round(v * 640 / 900) for v in main[:2]]
-        primary = wide[max(0, y - 10) : y + 11, max(0, x - 10) : x + 11].max()
-        _, strength, _, (u, v) = cv.minMaxLoc(wide)
-        if strength > max(80, 1.1 * primary) and max(abs(x - u), abs(y - v)) >= 30:
-            return round(u * 900 / 640), round(v * 900 / 640)
+    point = wide_peak(wide, main)
+    if point is not None:
+        return point
     core = cv.blur(red, (5, 5))
     if core.max() < 30:
         return None
@@ -31,6 +28,19 @@ def isolated(frame, main):
     score[core < 30] = 0
     score[:17] = score[-17:] = 0
     score[:, :17] = score[:, -17:] = 0
+    return isolated_peak(score, main)
+
+
+def wide_peak(wide, main):
+    if main:
+        x, y = [round(v * 640 / 900) for v in main[:2]]
+        primary = wide[max(0, y - 10) : y + 11, max(0, x - 10) : x + 11].max()
+        _, strength, _, (u, v) = cv.minMaxLoc(wide)
+        if strength > max(80, 1.1 * primary) and max(abs(x - u), abs(y - v)) >= 30:
+            return round(u * 900 / 640), round(v * 900 / 640)
+
+
+def isolated_peak(score, main):
     points = peaks(score, main, 2)
     if (
         not points

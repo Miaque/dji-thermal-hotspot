@@ -117,7 +117,7 @@ async def lifespan(app):
     ):
         raise RuntimeError("请检查 Python 3.12、ffprobe 和 FFmpeg/libx264")
     root = Path(os.getenv("HOTSPOT_DATA", "artifacts/api")).resolve()
-    jobs = app.state.jobs = Jobs(root)
+    jobs = app.state.jobs = Jobs(root, gpu=getattr(app.state, "gpu", False))
     jobs.recover()
     task = app.state.worker = asyncio.create_task(jobs.execute())
     try:
@@ -257,4 +257,37 @@ async def result(request: Request, id: str):
             "Content-Length": str(path.stat().st_size),
             "Content-Disposition": f'attachment; filename="hotspots-{id}.mp4"',
         },
+    )
+
+
+if __name__ == "__main__":
+    import argparse
+
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--gpu", action="store_true", help="使用 OpenCL 加速 final 检测"
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument(
+        "--ssl-certfile",
+        default=os.getenv("HOTSPOT_CERT"),
+        required=not os.getenv("HOTSPOT_CERT"),
+    )
+    parser.add_argument(
+        "--ssl-keyfile",
+        default=os.getenv("HOTSPOT_KEY"),
+        required=not os.getenv("HOTSPOT_KEY"),
+    )
+    args = parser.parse_args()
+    app.state.gpu = args.gpu
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        access_log=False,
+        ssl_certfile=args.ssl_certfile,
+        ssl_keyfile=args.ssl_keyfile,
     )

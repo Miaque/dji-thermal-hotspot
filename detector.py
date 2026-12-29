@@ -85,15 +85,30 @@ class PreviousDetector(Tracker9):
 class Detector(Tracker9):
     version = "final"
 
-    def __init__(self):
+    def __init__(self, gpu=False):
         from display_filter import Choice
 
         super().__init__()
         self.choice = Choice()
+        self.gpu = None
+        if gpu:
+            from gpu import GPU, cl
+
+            try:
+                self.gpu = GPU()
+            except cl.Error as exc:
+                raise RuntimeError(str(exc)) from exc
+            self.primary.fuse = self.gpu.fusion
+            self.score_map = self.gpu.response
 
     def follow(self, frame, main, *, still=False):
-        from display_filter import isolated
+        from display_filter import isolated, isolated_peak, wide_peak
 
         super().follow(frame, main, still=still)
-        pts = self.choice.update(self.extra, isolated(frame, main), still)
+        if self.gpu:
+            _, wide, score = self.gpu.host_maps
+            point = wide_peak(wide, main) or isolated_peak(score, main)
+        else:
+            point = isolated(frame, main)
+        pts = self.choice.update(self.extra, point, still)
         self.extra = [p for p in pts if compact(frame, p)]

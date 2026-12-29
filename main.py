@@ -3,6 +3,7 @@
 import argparse
 import math
 import subprocess
+import warnings
 from functools import lru_cache
 from pathlib import Path
 
@@ -201,7 +202,18 @@ def annotate(frame, tracker, positions_only=False):
     return np.vstack((header, image))
 
 
-def render(src, dst, mode, *, options=None, metadata=None, max_frames=None):
+def final_detector(gpu):
+    if gpu:
+        try:
+            return Detector(gpu=True)
+        except (ImportError, RuntimeError, OSError) as exc:
+            warnings.warn(f"GPU 初始化失败，改用 CPU：{exc}", RuntimeWarning)
+    return Detector()
+
+
+def render(src, dst, mode, *, options=None, metadata=None, max_frames=None, gpu=False):
+    if gpu and mode != "final":
+        raise ValueError("--gpu 仅支持 --mode final")
     if dst.exists():
         raise FileExistsError(dst)
     if dst.suffix.lower() != ".mp4":
@@ -227,7 +239,7 @@ def render(src, dst, mode, *, options=None, metadata=None, max_frames=None):
             "compare3": ["v6", "v7", "v8"],
         }.get(mode, [mode])
         trackers = [
-            Detector()
+            final_detector(gpu)
             if v == "final"
             else PreviousDetector()
             if v == "previous"
@@ -266,6 +278,9 @@ def render(src, dst, mode, *, options=None, metadata=None, max_frames=None):
         ]
         count = 0
         stats = {"fps": fps, "expected": expected, "read": 0}
+        if gpu:
+            backend = trackers[-1].gpu
+            stats["device"] = backend.device if backend else "CPU"
         try:
             encoder = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         except OSError as exc:
@@ -315,6 +330,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--gpu", action="store_true", help="使用 OpenCL 加速 final 检测")
     parser.add_argument(
         "--mode",
         choices=[
@@ -331,4 +347,6 @@ if __name__ == "__main__":
         default="v6",
     )
     args = parser.parse_args()
-    render(args.input, args.output, args.mode)
+    if args.gpu and args.mode != "final":
+        parser.error("--gpu 仅支持 --mode final")
+    render(args.input, args.output, args.mode, gpu=args.gpu)

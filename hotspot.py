@@ -52,6 +52,8 @@ def measure(b, g, r, red, x, y):
 
 
 class Tracker:
+    fuse = staticmethod(fusion)
+
     def __init__(self, version="v6"):
         if version not in ("v6", "v7", "v8"):
             raise ValueError(version)
@@ -75,7 +77,7 @@ class Tracker:
             self.prev = None
             return None
         if self.version in ("v7", "v8"):
-            m = fusion(f, m)
+            m = self.fuse(f, m)
             _, peak, _, (x, y) = cv.minMaxLoc(m)
         if self.selector:
             x, y = self.selector.select(
